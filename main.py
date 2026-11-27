@@ -7,6 +7,8 @@ import io
 import json
 import os
 import secrets
+import hmac
+import math
 import time
 
 import cloudinary
@@ -23,33 +25,26 @@ from database import engine, get_db, Base
 import models
 import schemas
 
-app = FastAPI(title="Telegram Marketplace API")
+from security import authorize_request, issue_token, session_key, validate_init_data, bot_token
 
-print("CORS origins: *")
+app = FastAPI(title="Telegram Marketplace API", dependencies=[Depends(authorize_request)])
+
+
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://p0werful3.github.io",
-        "https://telegram.org",
-        "https://web.telegram.org",
-        "https://t.me",
-        "https://webappcontent.telegram.org",
-        "null",
-        "http://localhost",
-        "http://127.0.0.1",
-    ],
-    allow_origin_regex=r"https://([a-zA-Z0-9-]+\.)*(telegram\.org|t\.me|github\.io)$",
+    allow_origins=[origin.strip() for origin in os.getenv(
+        "CORS_ORIGINS", "https://p0werful3.github.io,http://localhost:8080,http://127.0.0.1:8080"
+    ).split(",") if origin.strip()],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-Base.metadata.create_all(bind=engine)
 ALLOWED_CURRENCIES = {"USD", "UAH", "EUR"}
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-WEBAPP_URL = os.getenv("WEBAPP_URL", "https://p0werful3.github.io/telegram-marketplace-miniapp/?v=401")
+TELEGRAM_BOT_TOKEN = bot_token()
+WEBAPP_URL = os.getenv("WEBAPP_URL", "https://p0werful3.github.io/telegram-marketplace-miniapp/")
 TELEGRAM_WEBHOOK_SECRET = os.getenv("TELEGRAM_WEBHOOK_SECRET", "")
 CLOUDINARY_CLOUD_NAME = os.getenv("CLOUDINARY_CLOUD_NAME", "dw2vkc5ew")
 CLOUDINARY_API_KEY = os.getenv("CLOUDINARY_API_KEY", "")
@@ -68,218 +63,6 @@ if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
         api_secret=CLOUDINARY_API_SECRET,
         secure=True,
     )
-
-
-def run_safe_migrations() -> None:
-    queries = [
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash VARCHAR",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url VARCHAR",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_admin BOOLEAN DEFAULT FALSE",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_superadmin BOOLEAN DEFAULT FALSE",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned BOOLEAN DEFAULT FALSE",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS rating_sum FLOAT DEFAULT 0",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS rating_count INTEGER DEFAULT 0",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_status VARCHAR DEFAULT 'unverified'",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_full_name VARCHAR",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_birth_date DATE",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_document_front_public_id VARCHAR",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_document_front_format VARCHAR",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_document_back_public_id VARCHAR",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_document_back_format VARCHAR",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_submitted_at TIMESTAMP WITH TIME ZONE",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_reviewed_at TIMESTAMP WITH TIME ZONE",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS verified_at TIMESTAMP WITH TIME ZONE",
-        "ALTER TABLE users ADD COLUMN IF NOT EXISTS verification_rejection_reason VARCHAR",
-
-        "ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url VARCHAR",
-        "ALTER TABLE products ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE",
-        "ALTER TABLE products ADD COLUMN IF NOT EXISTS condition VARCHAR DEFAULT 'Новий'",
-        "ALTER TABLE products ADD COLUMN IF NOT EXISTS city VARCHAR DEFAULT 'Київ'",
-        "ALTER TABLE products ADD COLUMN IF NOT EXISTS status VARCHAR DEFAULT 'active'",
-        "ALTER TABLE products ADD COLUMN IF NOT EXISTS currency VARCHAR DEFAULT 'USD'",
-        "ALTER TABLE products ADD COLUMN IF NOT EXISTS views_count INTEGER DEFAULT 0",
-
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS seller_username VARCHAR",
-        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS type VARCHAR DEFAULT 'info'",
-        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS is_read BOOLEAN DEFAULT FALSE",
-        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS related_order_id INTEGER",
-        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS related_product_id INTEGER",
-        "ALTER TABLE notifications ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS seller_link VARCHAR",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS seller_id INTEGER",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS offered_price FLOAT",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS currency VARCHAR DEFAULT 'USD'",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS buyer_username VARCHAR",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS buyer_full_name VARCHAR",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS status VARCHAR DEFAULT 'pending'",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS seller_response_at TIMESTAMP WITH TIME ZONE",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS buyer_confirmation_at TIMESTAMP WITH TIME ZONE",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS dispute_at TIMESTAMP WITH TIME ZONE",
-        "ALTER TABLE orders ADD COLUMN IF NOT EXISTS completed_at TIMESTAMP WITH TIME ZONE",
-        "ALTER TABLE reports ALTER COLUMN listing_id DROP NOT NULL",
-        "ALTER TABLE reports ADD COLUMN IF NOT EXISTS report_type VARCHAR DEFAULT 'listing'",
-        "ALTER TABLE reports ADD COLUMN IF NOT EXISTS reported_user_id INTEGER",
-        "ALTER TABLE reports ADD COLUMN IF NOT EXISTS order_id INTEGER",
-        "ALTER TABLE reports ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMP WITH TIME ZONE",
-    ]
-
-    with engine.begin() as conn:
-        for query in queries:
-            conn.execute(text(query))
-
-        conn.execute(text("UPDATE users SET is_admin=FALSE WHERE is_admin IS NULL"))
-        conn.execute(text("UPDATE users SET is_superadmin=FALSE WHERE is_superadmin IS NULL"))
-        conn.execute(text("UPDATE users SET is_banned=FALSE WHERE is_banned IS NULL"))
-        conn.execute(text("UPDATE users SET is_admin=TRUE WHERE username='powerfull_2' OR telegram_id='powerfull_2'"))
-        conn.execute(text("UPDATE users SET is_superadmin=TRUE WHERE username='powerfull_2' OR telegram_id='powerfull_2'"))
-        conn.execute(text("UPDATE users SET rating_sum=0 WHERE rating_sum IS NULL"))
-        conn.execute(text("UPDATE users SET rating_count=0 WHERE rating_count IS NULL"))
-        conn.execute(text("UPDATE users SET verification_status='unverified' WHERE verification_status IS NULL OR verification_status=''"))
-
-        conn.execute(
-            text(
-                """
-                CREATE TABLE IF NOT EXISTS reviews (
-                    id SERIAL PRIMARY KEY,
-                    order_id INTEGER UNIQUE NOT NULL REFERENCES orders(id),
-                    seller_id INTEGER NOT NULL REFERENCES users(id),
-                    buyer_id INTEGER NOT NULL REFERENCES users(id),
-                    rating INTEGER NOT NULL,
-                    comment VARCHAR,
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-                )
-                """
-            )
-        )
-
-        conn.execute(
-            text(
-                """
-                CREATE TABLE IF NOT EXISTS product_views (
-                    id SERIAL PRIMARY KEY,
-                    user_id INTEGER NOT NULL REFERENCES users(id),
-                    product_id INTEGER NOT NULL REFERENCES products(id),
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
-                    UNIQUE(user_id, product_id)
-                )
-                """
-            )
-        )
-
-        conn.execute(
-            text(
-                """
-                CREATE TABLE IF NOT EXISTS admin_logs (
-                    id SERIAL PRIMARY KEY,
-                    admin_id INTEGER NOT NULL REFERENCES users(id),
-                    action VARCHAR NOT NULL,
-                    target_type VARCHAR,
-                    target_id INTEGER,
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-                )
-                """
-            )
-        )
-
-        conn.execute(
-            text(
-                """
-                CREATE TABLE IF NOT EXISTS suggestions (
-                    id SERIAL PRIMARY KEY,
-                    user_id INTEGER NOT NULL REFERENCES users(id),
-                    title VARCHAR NOT NULL,
-                    message VARCHAR NOT NULL,
-                    status VARCHAR NOT NULL DEFAULT 'new',
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-                )
-                """
-            )
-        )
-
-        conn.execute(
-            text(
-                """
-                CREATE TABLE IF NOT EXISTS notifications (
-                    id SERIAL PRIMARY KEY,
-                    user_id INTEGER NOT NULL REFERENCES users(id),
-                    title VARCHAR NOT NULL,
-                    message VARCHAR NOT NULL,
-                    type VARCHAR NOT NULL DEFAULT 'info',
-                    is_read BOOLEAN NOT NULL DEFAULT FALSE,
-                    related_order_id INTEGER REFERENCES orders(id),
-                    related_product_id INTEGER REFERENCES products(id),
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-                )
-                """
-            )
-        )
-
-        conn.execute(
-            text(
-                """
-                CREATE TABLE IF NOT EXISTS reports (
-                    id SERIAL PRIMARY KEY,
-                    reporter_id INTEGER NOT NULL REFERENCES users(id),
-                    listing_id INTEGER REFERENCES products(id),
-                    reported_user_id INTEGER REFERENCES users(id),
-                    order_id INTEGER REFERENCES orders(id),
-                    report_type VARCHAR NOT NULL DEFAULT 'listing',
-                    reason VARCHAR NOT NULL,
-                    comment VARCHAR,
-                    status VARCHAR NOT NULL DEFAULT 'new',
-                    resolved_at TIMESTAMP WITH TIME ZONE,
-                    created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
-                )
-                """
-            )
-        )
-
-        conn.execute(text("UPDATE products SET condition='Новий' WHERE condition IS NULL OR condition=''"))
-        conn.execute(text("UPDATE products SET city='Київ' WHERE city IS NULL OR city=''"))
-        conn.execute(text("UPDATE products SET currency='USD' WHERE currency IS NULL OR currency=''"))
-        conn.execute(text("UPDATE orders SET currency='USD' WHERE currency IS NULL OR currency=''"))
-        conn.execute(text("UPDATE reports SET report_type='listing' WHERE report_type IS NULL OR report_type=''"))
-
-        conn.execute(
-            text(
-                """
-                UPDATE products
-                SET status = CASE
-                    WHEN status IS NOT NULL AND status <> '' THEN status
-                    WHEN is_active = TRUE THEN 'active'
-                    ELSE 'archived'
-                END
-                """
-            )
-        )
-
-        conn.execute(
-            text(
-                """
-                UPDATE products
-                SET is_active = CASE WHEN status = 'active' THEN TRUE ELSE FALSE END
-                """
-            )
-        )
-
-        conn.execute(
-            text(
-                """
-                UPDATE orders o
-                SET seller_id = p.seller_id,
-                    offered_price = p.price,
-                    buyer_username = u.username,
-                    buyer_full_name = u.full_name,
-                    status = COALESCE(NULLIF(o.status, ''), 'approved')
-                FROM products p, users u
-                WHERE o.product_id = p.id AND o.buyer_id = u.id
-                """
-            )
-        )
-
-
-run_safe_migrations()
 
 
 def normalize_password(password: str) -> str:
@@ -376,7 +159,7 @@ def _delete_cloudinary_verification_asset(public_id: str | None) -> None:
     except HTTPException:
         raise
     except Exception as exc:
-        print(f"Cloudinary verification delete error: {exc}")
+        print("Cloudinary verification delete error:", type(exc).__name__)
         raise HTTPException(status_code=502, detail="Не вдалося видалити документ із Cloudinary. Спробуйте ще раз")
 
 
@@ -399,7 +182,7 @@ async def read_verification_file(file: UploadFile | None, required: bool = False
     content_type = normalize_text(file.content_type).lower()
     if content_type not in VERIFICATION_ALLOWED_CONTENT_TYPES:
         raise HTTPException(status_code=400, detail="Документ має бути у форматі JPG, PNG або WEBP")
-    data = await file.read()
+    data = await file.read(VERIFICATION_MAX_FILE_SIZE + 1)
     if not data:
         raise HTTPException(status_code=400, detail="Завантажений файл порожній")
     if len(data) > VERIFICATION_MAX_FILE_SIZE:
@@ -424,7 +207,7 @@ def upload_verification_asset(data: bytes, extension: str, user_id: int, side: s
             unique_filename=False,
         )
     except Exception as exc:
-        print(f"Cloudinary verification upload error: {exc}")
+        print("Cloudinary verification upload error:", type(exc).__name__)
         raise HTTPException(status_code=502, detail="Не вдалося завантажити документ у Cloudinary")
 
 
@@ -493,7 +276,7 @@ def send_telegram_message(telegram_id: str | None, text_message: str, button_tex
         with urlopen(request, timeout=10) as response:
             return 200 <= getattr(response, "status", 200) < 300
     except (HTTPError, URLError, TimeoutError, Exception) as exc:
-        print(f"Telegram send error: {exc}")
+        print("Telegram send error:", type(exc).__name__)
         return False
 
 
@@ -531,7 +314,7 @@ def require_admin(db: Session, user_id: int) -> models.User:
 def is_superadmin_user(user: models.User | None) -> bool:
     if not user:
         return False
-    return bool(getattr(user, "is_superadmin", False) or normalize_text(getattr(user, "username", "")) == "powerfull_2" or normalize_text(getattr(user, "telegram_id", "")) == "powerfull_2")
+    return bool(getattr(user, "is_superadmin", False))
 
 
 def require_superadmin(db: Session, user_id: int) -> models.User:
@@ -596,6 +379,18 @@ def ensure_unique_username(db: Session, username: str, exclude_user_id: int | No
     if existing and existing.id != exclude_user_id:
         raise HTTPException(status_code=400, detail="Користувач з таким username вже існує")
     return normalized
+
+
+def lock_order(db: Session, order_id: int):
+    """All deal transitions lock product first, then refresh/lock the order.
+
+    This order also serializes approvals of different requests for one listing.
+    Reading product_id alone avoids retaining a stale Order in the identity map.
+    """
+    row = db.query(models.Order.product_id).filter(models.Order.id == order_id).first()
+    if row:
+        db.query(models.Product).filter(models.Product.id == row.product_id).with_for_update().populate_existing().first()
+    return db.query(models.Order).filter(models.Order.id == order_id).with_for_update().populate_existing().first()
 
 
 def sync_product_activity(product: models.Product) -> None:
@@ -699,7 +494,7 @@ def validate_and_prepare_product_payload(payload: schemas.ProductCreate | schema
         raise HTTPException(status_code=400, detail="Некоректний стан товару")
     if not city:
         raise HTTPException(status_code=400, detail="Місто порожнє")
-    if payload.price <= 0:
+    if not math.isfinite(payload.price) or payload.price <= 0:
         raise HTTPException(status_code=400, detail="Ціна повинна бути більшою за 0")
     if payload.price > 100000000:
         raise HTTPException(status_code=400, detail="Ціна занадто велика")
@@ -777,184 +572,83 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/auth/register", response_model=schemas.UserResponse)
+def auth_response(user):
+    result = schemas.UserResponse.model_validate(user).model_dump()
+    result["access_token"] = issue_token(user)
+    return result
+
+
+@app.post("/auth/register", response_model=schemas.AuthResponse)
 def register_user(user: schemas.UserCreate, db: Session = Depends(get_db)):
-    telegram_id = normalize_text(user.telegram_id) or None
-    full_name = normalize_text(user.full_name) if user.full_name else None
-    password_hash = hash_password(user.password)
-
-    existing_by_telegram = None
-    if telegram_id:
-        existing_by_telegram = db.query(models.User).filter(models.User.telegram_id == telegram_id).first()
-
-    if existing_by_telegram:
-        ensure_not_banned(existing_by_telegram)
-        username = ensure_unique_username(db, user.username, exclude_user_id=existing_by_telegram.id)
-        existing_by_telegram.username = username
-        existing_by_telegram.full_name = full_name
-        existing_by_telegram.password_hash = password_hash
-        existing_by_telegram.telegram_id = telegram_id
-        if username == 'powerfull_2' or telegram_id == 'powerfull_2':
-            existing_by_telegram.is_admin = True
-            existing_by_telegram.is_superadmin = True
-        db.commit()
-        db.refresh(existing_by_telegram)
-        return existing_by_telegram
-
+    session_key()  # Fail before creating an account when sessions are not configured.
+    if user.telegram_id:
+        raise HTTPException(400, "Use signed Telegram login to connect a Telegram account")
     username = ensure_unique_username(db, user.username)
-    new_user = models.User(
-        telegram_id=telegram_id,
-        username=username,
-        full_name=full_name,
-        password_hash=password_hash,
-    )
-    if username == 'powerfull_2' or telegram_id == 'powerfull_2':
-        new_user.is_admin = True
-        new_user.is_superadmin = True
+    new_user = models.User(username=username, full_name=normalize_text(user.full_name) or None,
+                           password_hash=hash_password(user.password))
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
-    return new_user
+    return auth_response(new_user)
 
 
-@app.post("/auth/login", response_model=schemas.UserResponse)
+@app.post("/auth/login", response_model=schemas.AuthResponse)
 def login_user(data: schemas.UserLogin, db: Session = Depends(get_db)):
-    username = normalize_text(data.username)
-    user = db.query(models.User).filter(models.User.username == username).first()
-    if not user or not user.password_hash or not verify_password(data.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="Невірний username або password")
+    user = db.query(models.User).filter(models.User.username == normalize_text(data.username)).first()
+    if not user or not verify_password(data.password, user.password_hash):
+        raise HTTPException(401, "Невірний username або password")
     ensure_not_banned(user)
+    return auth_response(user)
+
+
+def upsert_telegram_user(db: Session, telegram_id, username, full_name):
+    # A mutable Telegram username is never proof of ownership of an existing account.
+    telegram_id = str(telegram_id)
+    if not telegram_id.isdigit():
+        raise HTTPException(400, "Некоректний Telegram ID")
+    user = db.query(models.User).filter(models.User.telegram_id == telegram_id).first()
+    username = normalize_text(username).lstrip("@") or f"tg_{telegram_id}"
+    collision = db.query(models.User).filter(models.User.username == username).first()
+    if collision and (not user or collision.id != user.id):
+        username = user.username if user else f"tg_{telegram_id}"
+    if not user:
+        # Do not take over even a manually registered tg_<id> account.
+        if db.query(models.User).filter(models.User.username == username).first():
+            username = f"tg_{telegram_id}_{secrets.token_hex(4)}"
+        user = models.User(telegram_id=telegram_id, username=username)
+        db.add(user)
+    ensure_not_banned(user)
+    user.username = username
+    user.full_name = normalize_text(full_name) or None
+    db.commit()
+    db.refresh(user)
     return user
 
 
-def parse_telegram_init_data(init_data: str | None) -> dict:
-    if not init_data:
-        return {}
-    try:
-        parsed = dict(parse_qsl(init_data, keep_blank_values=True))
-    except Exception:
-        return {}
-
-    user_raw = parsed.get("user")
-    if not user_raw:
-        return parsed
-
-    try:
-        user_obj = json.loads(user_raw)
-        if isinstance(user_obj, dict):
-            parsed["user_obj"] = user_obj
-    except Exception:
-        pass
-    return parsed
-
-
-def upsert_telegram_user(db: Session, telegram_id: str | None, username: str | None, full_name: str | None):
-    telegram_id = normalize_text(telegram_id)
-    username = normalize_text(username).lstrip("@")
-    full_name = normalize_text(full_name) or None
-
-    if not telegram_id or not telegram_id.isdigit():
-        raise HTTPException(status_code=400, detail="Некоректний Telegram ID")
-
-    user = None
-    if username:
-        user = db.query(models.User).filter(models.User.username == username).first()
-    if not user:
-        user = db.query(models.User).filter(models.User.telegram_id == telegram_id).first()
-
-    if user:
-        user.telegram_id = telegram_id
-        if username:
-            user.username = username
-        if full_name:
-            user.full_name = full_name
-        if username == 'powerfull_2' or telegram_id == 'powerfull_2':
-            user.is_admin = True
-            user.is_superadmin = True
-        db.commit()
-        db.refresh(user)
-        return user
-
-    new_user = models.User(
-        telegram_id=telegram_id,
-        username=username or f"tg_{telegram_id}",
-        full_name=full_name,
-        is_admin=(username == 'powerfull_2' or telegram_id == 'powerfull_2'),
-        is_superadmin=(username == 'powerfull_2' or telegram_id == 'powerfull_2'),
-    )
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-    return new_user
-
-
-@app.post("/auth/telegram", response_model=schemas.UserResponse)
+@app.post("/auth/telegram", response_model=schemas.AuthResponse)
 def telegram_login(data: schemas.TelegramLogin, db: Session = Depends(get_db)):
-    parsed = parse_telegram_init_data(data.init_data)
-    parsed_user = parsed.get("user_obj") or {}
-
-    telegram_id = normalize_text(data.telegram_id) or normalize_text(str(parsed_user.get("id") or parsed.get("id") or ""))
-    if not telegram_id and data.username:
-        telegram_id = f"fallback_{normalize_text(data.username)}"
-    if not telegram_id:
-        raise HTTPException(status_code=400, detail="Не вдалося отримати Telegram ID")
-
-    username = normalize_text(data.username) or normalize_text(parsed_user.get("username"))
-    full_name = normalize_text(data.full_name) or normalize_text(f"{parsed_user.get('first_name', '')} {parsed_user.get('last_name', '')}") or None
-
-    if not username:
-        username = f"tg_{telegram_id}"
-
-    user = db.query(models.User).filter(models.User.telegram_id == telegram_id).first()
-    if user:
-        ensure_not_banned(user)
-        user.username = username
-        user.full_name = full_name
-        if username == 'powerfull_2' or telegram_id == 'powerfull_2':
-            user.is_admin = True
-            user.is_superadmin = True
-        db.commit()
-        db.refresh(user)
-        return user
-
-    existing_username = db.query(models.User).filter(models.User.username == username).first()
-    if existing_username:
-        ensure_not_banned(existing_username)
-        existing_username.telegram_id = telegram_id
-        if full_name:
-            existing_username.full_name = full_name
-        if username == 'powerfull_2' or telegram_id == 'powerfull_2':
-            existing_username.is_admin = True
-            existing_username.is_superadmin = True
-        db.commit()
-        db.refresh(existing_username)
-        return existing_username
-
-    new_user = models.User(
-        telegram_id=telegram_id,
-        username=username,
-        full_name=full_name,
-        password_hash=None,
-        is_admin=(username == 'powerfull_2' or telegram_id == 'powerfull_2'),
-        is_superadmin=(username == 'powerfull_2' or telegram_id == 'powerfull_2'),
-    )
-    db.add(new_user)
-    db.commit()
-    db.refresh(new_user)
-    return new_user
+    session_key()
+    verified = validate_init_data(data.init_data)
+    user = upsert_telegram_user(db, verified["id"], verified.get("username"),
+                               f"{verified.get('first_name', '')} {verified.get('last_name', '')}")
+    return auth_response(user)
 
 
 @app.post("/telegram/start-sync")
 def telegram_start_sync(data: schemas.TelegramLogin, db: Session = Depends(get_db)):
-    user = upsert_telegram_user(db, data.telegram_id, data.username, data.full_name)
+    verified = validate_init_data(data.init_data)
+    user = upsert_telegram_user(db, verified["id"], verified.get("username"),
+                               f"{verified.get('first_name', '')} {verified.get('last_name', '')}")
     return {"message": "ok", "user_id": user.id}
 
 
 @app.post("/telegram/webhook")
 async def telegram_webhook(request: FastAPIRequest, db: Session = Depends(get_db)):
+    if not TELEGRAM_WEBHOOK_SECRET:
+        raise HTTPException(503, "Telegram webhook secret is not configured")
     if TELEGRAM_WEBHOOK_SECRET:
         received_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-        if received_secret != TELEGRAM_WEBHOOK_SECRET:
+        if not hmac.compare_digest(received_secret, TELEGRAM_WEBHOOK_SECRET):
             raise HTTPException(status_code=403, detail="Invalid telegram webhook secret")
 
     update = await request.json()
@@ -1089,7 +783,7 @@ def get_user_reviews(user_id: int, db: Session = Depends(get_db)):
     return result
 
 
-@app.put("/users/{user_id}/profile", response_model=schemas.UserResponse)
+@app.put("/users/{user_id}/profile", response_model=schemas.AuthResponse)
 def update_user_profile(user_id: int, data: schemas.UserProfileUpdate, db: Session = Depends(get_db)):
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
@@ -1102,7 +796,7 @@ def update_user_profile(user_id: int, data: schemas.UserProfileUpdate, db: Sessi
         user.password_hash = hash_password(data.password)
     db.commit()
     db.refresh(user)
-    return user
+    return auth_response(user)
 
 
 @app.get("/users/{user_id}/stats")
@@ -1185,7 +879,7 @@ def create_product(product: schemas.ProductCreate, db: Session = Depends(get_db)
 
 @app.put("/products/{product_id}")
 def update_product(product_id: int, product: schemas.ProductUpdate, db: Session = Depends(get_db)):
-    existing = db.query(models.Product).filter(models.Product.id == product_id).first()
+    existing = db.query(models.Product).filter(models.Product.id == product_id).with_for_update().populate_existing().first()
     if not existing:
         raise HTTPException(status_code=404, detail="Товар не знайдено")
     if existing.seller_id != product.seller_id:
@@ -1405,7 +1099,7 @@ def get_purchase_history(user_id: int, db: Session = Depends(get_db)):
 
 @app.delete("/orders/{order_id}/cancel")
 def cancel_order(order_id: int, buyer_id: int = Query(...), db: Session = Depends(get_db)):
-    order = db.query(models.Order).filter(models.Order.id == order_id).first()
+    order = lock_order(db, order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Запит не знайдено")
     if order.buyer_id != buyer_id:
@@ -1431,7 +1125,7 @@ def cancel_order(order_id: int, buyer_id: int = Query(...), db: Session = Depend
 
 @app.delete("/products/{product_id}")
 def delete_product(product_id: int, user_id: int = Query(...), db: Session = Depends(get_db)):
-    product = db.query(models.Product).filter(models.Product.id == product_id).first()
+    product = db.query(models.Product).filter(models.Product.id == product_id).with_for_update().populate_existing().first()
     if not product:
         raise HTTPException(status_code=404, detail="Товар не знайдено")
     if product.seller_id != user_id:
@@ -1455,7 +1149,7 @@ def delete_product(product_id: int, user_id: int = Query(...), db: Session = Dep
 
 @app.post("/products/{product_id}/restore")
 def restore_product(product_id: int, user_id: int = Query(...), db: Session = Depends(get_db)):
-    product = db.query(models.Product).filter(models.Product.id == product_id).first()
+    product = db.query(models.Product).filter(models.Product.id == product_id).with_for_update().populate_existing().first()
     if not product:
         raise HTTPException(status_code=404, detail="Товар не знайдено")
     if product.seller_id != user_id:
@@ -1550,7 +1244,7 @@ def remove_cart_item(cart_item_id: int, user_id: int = Query(...), db: Session =
 @app.post("/orders/buy")
 def buy_product(data: schemas.OrderCreate, db: Session = Depends(get_db)):
     buyer = db.query(models.User).filter(models.User.id == data.buyer_id).first()
-    product = db.query(models.Product).filter(models.Product.id == data.product_id).first()
+    product = db.query(models.Product).filter(models.Product.id == data.product_id).with_for_update().populate_existing().first()
     if not buyer:
         raise HTTPException(status_code=404, detail="Покупця не знайдено")
     ensure_not_banned(buyer)
@@ -1631,6 +1325,8 @@ def buy_all_from_cart(user_id: int = Query(...), db: Session = Depends(get_db)):
     if not cart_items:
         raise HTTPException(status_code=400, detail="Кошик порожній")
 
+    db.query(models.Product).filter(models.Product.id.in_([item.product_id for item in cart_items])).order_by(models.Product.id).with_for_update().all()
+
     created = 0
     skipped = []
 
@@ -1698,7 +1394,7 @@ def buy_all_from_cart(user_id: int = Query(...), db: Session = Depends(get_db)):
 
 @app.post("/orders/{order_id}/decision")
 def decide_order(order_id: int, data: schemas.OrderDecision, db: Session = Depends(get_db)):
-    order = db.query(models.Order).filter(models.Order.id == order_id).first()
+    order = lock_order(db, order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Запит не знайдено")
     if order.seller_id != data.seller_id:
@@ -1786,7 +1482,7 @@ def decide_order(order_id: int, data: schemas.OrderDecision, db: Session = Depen
 
 @app.post("/orders/{order_id}/buyer-confirm")
 def confirm_order_received(order_id: int, buyer_id: int = Query(...), db: Session = Depends(get_db)):
-    order = db.query(models.Order).filter(models.Order.id == order_id).first()
+    order = lock_order(db, order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Замовлення не знайдено")
     if order.buyer_id != buyer_id:
@@ -1829,7 +1525,7 @@ def confirm_order_received(order_id: int, buyer_id: int = Query(...), db: Sessio
 
 @app.post("/orders/{order_id}/buyer-dispute")
 def buyer_report_missing_product(order_id: int, data: schemas.OrderIssueCreate, db: Session = Depends(get_db)):
-    order = db.query(models.Order).filter(models.Order.id == order_id).first()
+    order = lock_order(db, order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Замовлення не знайдено")
     if order.buyer_id != data.actor_id:
@@ -1869,7 +1565,7 @@ def buyer_report_missing_product(order_id: int, data: schemas.OrderIssueCreate, 
 
 @app.post("/orders/{order_id}/seller-dispute")
 def seller_report_buyer_delay(order_id: int, data: schemas.OrderIssueCreate, db: Session = Depends(get_db)):
-    order = db.query(models.Order).filter(models.Order.id == order_id).first()
+    order = lock_order(db, order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Замовлення не знайдено")
     if order.seller_id != data.actor_id:
@@ -1909,7 +1605,7 @@ def seller_report_buyer_delay(order_id: int, data: schemas.OrderIssueCreate, db:
 
 @app.post("/orders/{order_id}/review")
 def create_review(order_id: int, data: schemas.ReviewCreate, db: Session = Depends(get_db)):
-    order = db.query(models.Order).filter(models.Order.id == order_id).first()
+    order = lock_order(db, order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Замовлення не знайдено")
     if order.buyer_id != data.buyer_id:
@@ -1932,7 +1628,7 @@ def create_review(order_id: int, data: schemas.ReviewCreate, db: Session = Depen
     )
     db.add(review)
 
-    seller = db.query(models.User).filter(models.User.id == order.seller_id).first()
+    seller = db.query(models.User).filter(models.User.id == order.seller_id).with_for_update().populate_existing().first()
     if seller:
         seller.rating_sum = (seller.rating_sum or 0) + data.rating
         seller.rating_count = (seller.rating_count or 0) + 1
@@ -2072,7 +1768,7 @@ def admin_list_products(current_admin_id: int = Query(...), q: str | None = Quer
 @app.post("/admin/products/{product_id}/archive")
 def admin_archive_product(product_id: int, current_admin_id: int = Query(...), db: Session = Depends(get_db)):
     require_admin(db, current_admin_id)
-    product = db.query(models.Product).filter(models.Product.id == product_id).first()
+    product = db.query(models.Product).filter(models.Product.id == product_id).with_for_update().populate_existing().first()
     if not product:
         raise HTTPException(status_code=404, detail="Товар не знайдено")
     if product.status == "reserved":
@@ -2092,7 +1788,7 @@ def admin_archive_product(product_id: int, current_admin_id: int = Query(...), d
 @app.post("/admin/products/{product_id}/restore")
 def admin_restore_product(product_id: int, current_admin_id: int = Query(...), db: Session = Depends(get_db)):
     require_admin(db, current_admin_id)
-    product = db.query(models.Product).filter(models.Product.id == product_id).first()
+    product = db.query(models.Product).filter(models.Product.id == product_id).with_for_update().populate_existing().first()
     if not product:
         raise HTTPException(status_code=404, detail="Товар не знайдено")
     if product.status in ("sold", "reserved"):
@@ -2108,7 +1804,7 @@ def admin_restore_product(product_id: int, current_admin_id: int = Query(...), d
 @app.delete("/admin/products/{product_id}")
 def admin_delete_product(product_id: int, current_admin_id: int = Query(...), db: Session = Depends(get_db)):
     require_admin(db, current_admin_id)
-    product = db.query(models.Product).filter(models.Product.id == product_id).first()
+    product = db.query(models.Product).filter(models.Product.id == product_id).with_for_update().populate_existing().first()
     if not product:
         raise HTTPException(status_code=404, detail="Товар не знайдено")
     if product.status == "reserved":
@@ -2117,6 +1813,8 @@ def admin_delete_product(product_id: int, current_admin_id: int = Query(...), db
     if has_history:
         raise HTTPException(status_code=400, detail="Товар має історію угод або скарг. Перенесіть його в архів замість повного видалення")
 
+    db.query(models.ProductView).filter(models.ProductView.product_id == product.id).delete()
+    db.query(models.Notification).filter(models.Notification.related_product_id == product.id).update({models.Notification.related_product_id: None}, synchronize_session=False)
     db.query(models.ProductImage).filter(models.ProductImage.product_id == product.id).delete()
     db.query(models.CartItem).filter(models.CartItem.product_id == product.id).delete()
     db.query(models.Favorite).filter(models.Favorite.product_id == product.id).delete()
@@ -2484,12 +2182,15 @@ def admin_resolve_order_report(report_id: int, data: schemas.ReportResolution, c
     if item.report_type != "order" or not item.order_id:
         raise HTTPException(status_code=400, detail="Це не спір щодо угоди")
 
-    order = db.query(models.Order).filter(models.Order.id == item.order_id).first() if item.order_id else None
+    order = lock_order(db, item.order_id) if item.order_id else None
     product = db.query(models.Product).filter(models.Product.id == order.product_id).first() if order else None
     now = datetime.utcnow()
 
     if not order:
         raise HTTPException(status_code=400, detail="До цієї скарги не прив'язано угоду")
+
+    if item.status == "done" or order.status != "disputed":
+        raise HTTPException(409, "This dispute has already been resolved or is no longer active")
 
     if action == "complete":
         order.status = "completed"
@@ -2595,3 +2296,12 @@ def get_favorites(user_id: int, db: Session = Depends(get_db)):
         db.commit()
 
     return result
+
+
+@app.get("/ready")
+def readiness(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        raise HTTPException(503, "Database is unavailable") from None
+    return {"status": "ok", "database": "ok"}

@@ -2,20 +2,24 @@ import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-DEFAULT_DATABASE_URL = (
-    "postgresql://postgres.bljxabptfvkcbeusjezu:0625qwerasdfzxc"
-    "@aws-1-eu-west-1.pooler.supabase.com:5432/postgres?sslmode=require"
-)
+from pathlib import Path
+from dotenv import load_dotenv
 
-DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+load_dotenv(Path(__file__).with_name(".env"))
+DATABASE_URL = os.getenv("DATABASE_URL", "")
+if not DATABASE_URL:
+    raise RuntimeError("DATABASE_URL is required; configure it outside source control")
 
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+if DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
     future=True,
+    connect_args={"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {"connect_timeout": 5},
 )
 
 SessionLocal = sessionmaker(
